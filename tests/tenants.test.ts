@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import SentDm from '@sentdm/sentdm';
 import { ApiError } from '../src/errors';
-import { callEvent, createTestApp, deliver, makeTenant, PUBLIC_URL, type TestApp } from './helpers';
+import { apiRequest, callEvent, createTestApp, deliver, makeTenant, operatorCookie, PUBLIC_URL, type TestApp } from './helpers';
 
 let app: TestApp;
 beforeEach(async () => {
@@ -89,6 +89,15 @@ describe('creating a tenant with an agent', () => {
     assert.equal(app.sent.ofOp('addVoiceNumber')[1]?.args.number, null);
   });
 
+  test('null, empty and blank optional text fields still mean not given', async () => {
+    const { tenant } = await makeTenant(app, { number: null, areaCode: '   ', forwardNumber: '', websocketUrl: null });
+    const [add] = app.sent.ofOp('addVoiceNumber');
+    assert.equal(add?.args.number, null);
+    assert.equal(add?.args.areaCode, null);
+    assert.equal(tenant.forwardNumber, null);
+    assert.equal(tenant.websocketUrl, null);
+  });
+
   test('the organization pays by default, and a tenant can pay for itself', async () => {
     await makeTenant(app, { name: 'Default Billing' });
     await makeTenant(app, { name: 'Own Billing', billing: 'tenant' });
@@ -140,6 +149,10 @@ describe('validation', () => {
     ['a call length under a minute', { name: 'Valid Name', routing: 'agent', maxCallSeconds: 59 }, 'invalid_max_call_seconds'],
     ['a call length over four hours', { name: 'Valid Name', routing: 'agent', maxCallSeconds: 14_401 }, 'invalid_max_call_seconds'],
     ['a country that does not exist', { name: 'Valid Name', routing: 'agent', allowedCountries: ['US', 'ZZ'] }, 'invalid_allowed_countries'],
+    ['a tenant number as a JSON number', { name: 'Valid Name', routing: 'agent', number: 12125550123 }, 'invalid_number'],
+    ['an area code as a JSON number', { name: 'Valid Name', routing: 'agent', areaCode: 212 }, 'invalid_area_code'],
+    ['a callback desk as a JSON number', { name: 'Valid Name', routing: 'callback', forwardNumber: 12125550142 }, 'invalid_number'],
+    ['an agent address as a JSON number', { name: 'Valid Name', routing: 'agent', websocketUrl: 5 }, 'invalid_websocket_url'],
     ['a ws address', { name: 'Valid Name', routing: 'agent', websocketUrl: 'ws://agent.example.com' }, 'invalid_websocket_url'],
     ['credentials in the agent address', { name: 'Valid Name', routing: 'agent', websocketUrl: 'wss://user:pw@agent.example.com' }, 'invalid_websocket_url'],
     ['an agent address on a callback tenant', { name: 'Valid Name', routing: 'callback', forwardNumber: '+12125550199', websocketUrl: 'wss://agent.example.com' }, 'invalid_websocket_url'],
@@ -294,6 +307,27 @@ describe('changing the desk and the greeting', () => {
     assert.equal(agent.spec.greeting, 'Hello from Maple Street');
     assert.equal(agent.spec.forwardNumber, '+12125550155');
     assert.equal((await app.store.getTenant(tenant.id))?.forwardNumber, '+12125550155');
+  });
+
+  test('PATCH refuses a desk as a JSON number without changing it or calling Sent', async () => {
+    const { tenant } = await makeTenant(app);
+    const cookie = await operatorCookie(app);
+    const response = await app.api(apiRequest(`/api/operator/tenants/${tenant.id}`, { method: 'PATCH', cookie, body: { forwardNumber: 12125550142 } }));
+    assert.equal(response.status, 400);
+    assert.equal(((await response.json()) as { code: string }).code, 'invalid_number');
+    assert.equal((await app.store.getTenant(tenant.id))?.forwardNumber, tenant.forwardNumber);
+    assert.equal(app.sent.ofOp('updateAgent').length, 0);
+  });
+
+  test('null, empty and blank desk values still clear an agent desk', async () => {
+    const { tenant } = await makeTenant(app);
+    for (const forwardNumber of [null, '', '   ']) {
+      await app.tenants.updateSettings(tenant.id, { forwardNumber: '+12125550199' });
+      const detail = await app.tenants.updateSettings(tenant.id, { forwardNumber });
+      assert.equal(detail.forwardNumber, null);
+      assert.equal((await app.store.getTenant(tenant.id))?.forwardNumber, null);
+      assert.equal([...app.sent.agents.values()][0]?.spec.forwardNumber, null);
+    }
   });
 
   test('a callback tenant cannot lose its desk', async () => {

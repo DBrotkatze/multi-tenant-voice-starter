@@ -38,6 +38,12 @@ const bad = (message: string, code = 'invalid') => new ApiError(400, message, { 
 
 const text = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined);
 
+function optionalText(value: unknown, message: string, code: string): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') throw bad(message, code);
+  return value.trim() || null;
+}
+
 export function parseLimits(input: Record<string, unknown>, config: Pick<Config, 'accountCallCap'>, current: TenantLimits): TenantLimits {
   const next = { ...current };
   if (input.maxConcurrentCalls !== undefined) {
@@ -63,13 +69,14 @@ export function parseLimits(input: Record<string, unknown>, config: Pick<Config,
 }
 
 function parseWebsocketUrl(value: unknown): string | null {
-  const raw = text(value);
+  const message = 'The agent address must be a wss:// URL such as wss://agent.example.com/calls.';
+  const raw = optionalText(value, message, 'invalid_websocket_url');
   if (!raw) return null;
   let url: URL;
   try {
     url = new URL(raw);
   } catch {
-    throw bad('The agent address must be a wss:// URL such as wss://agent.example.com/calls.', 'invalid_websocket_url');
+    throw bad(message, 'invalid_websocket_url');
   }
   if (url.protocol !== 'wss:' || url.username || url.password || raw.length > WSS_MAX) {
     throw bad('The agent address must be a wss:// URL without credentials, at most 2,048 characters.', 'invalid_websocket_url');
@@ -78,9 +85,10 @@ function parseWebsocketUrl(value: unknown): string | null {
 }
 
 function parseNumber(value: unknown, field: string): string | null {
-  const raw = text(value);
+  const message = `${field} must be a phone number in E.164 format, such as +12125550100.`;
+  const raw = optionalText(value, message, 'invalid_number');
   if (!raw) return null;
-  if (!isE164(raw)) throw bad(`${field} must be a phone number in E.164 format, such as +12125550100.`, 'invalid_number');
+  if (!isE164(raw)) throw bad(message, 'invalid_number');
   return raw;
 }
 
@@ -208,9 +216,10 @@ export function createTenants(deps: TenantsDeps) {
     const forwardNumber = parseNumber(input.forwardNumber, 'The desk number');
     if (routing === 'callback' && !forwardNumber) throw bad('Calls answered by this app need a desk number to ring, in E.164 format.', 'forward_number_required');
     const number = parseNumber(input.number, 'The tenant number');
-    const areaCode = text(input.areaCode) ?? null;
+    const areaCodeMessage = 'The area code is three digits, such as 212. New numbers are US numbers.';
+    const areaCode = optionalText(input.areaCode, areaCodeMessage, 'invalid_area_code');
     if (areaCode && number) throw bad('Give either a number the tenant holds or an area code for a new one, not both.', 'number_and_area_code');
-    if (areaCode && !/^\d{3}$/.test(areaCode)) throw bad('The area code is three digits, such as 212. New numbers are US numbers.', 'invalid_area_code');
+    if (areaCode && !/^\d{3}$/.test(areaCode)) throw bad(areaCodeMessage, 'invalid_area_code');
     const limits = parseLimits(input, config, {
       maxConcurrentCalls: config.defaultMaxConcurrentCalls,
       allowedCountries: config.defaultAllowedCountries,
